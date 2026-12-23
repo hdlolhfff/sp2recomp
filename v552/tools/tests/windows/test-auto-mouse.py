@@ -45,6 +45,8 @@ bool mouse_on(){return enabled;}bool mouse_gyro_on(){return enabled&&gyro;}
 void set_switch_pro_focus(bool value){pro_focus=value;}
 void ShowCursor(bool show){cursor_balance+=show?1:-1;}
 void mouse_recenter(HWND){++recenters;}
+bool trace_mouse_input(){return false;}
+void log(const char*, const char*){}
 bool switch_pro_motion_selected(){return native_motion;}
 unsigned read_switch_pro_motion(unsigned,MouseGyroSample* out,unsigned capacity){if(!capacity||!pro_focus)return 0;*out={2};return 1;}
 '''+ '\n'.join(functions)+r'''

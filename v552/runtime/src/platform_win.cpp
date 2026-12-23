@@ -402,6 +402,11 @@ static bool g_mouse_pointer_timer = false;
 static bool g_invert_mouse_x = false; // Window thread only.
 static bool g_invert_mouse_y = false; // Window thread only.
 
+static bool trace_mouse_input() {
+    static const bool enabled = std::getenv("SP2_TRACE_MOUSE") != nullptr || std::getenv("NX_TRACE_MOUSE") != nullptr;
+    return enabled;
+}
+
 static std::atomic<bool>& mouse_enabled() {
     static std::atomic<bool> on = [] {
         const char* e = std::getenv("NX_MOUSE");
@@ -476,6 +481,14 @@ static void mouse_motion(int32_t dx, int32_t dy) {
     if (g_invert_mouse_y) dy = dy == INT32_MIN ? INT32_MAX : -dy;
     const uint64_t now = monotonic_ns();
     std::lock_guard lock(g_mouse_motion_mutex);
+    if (trace_mouse_input()) {
+        static unsigned seen = 0;
+        if (seen < 12) {
+            ++seen;
+            log("mouse trace: movement %d,%d -> %s", dx, dy, now - g_camera_update < kCameraInputTimeout
+                ? "direct camera" : mouse_gyro_on() ? "gyro" : "right stick");
+        }
+    }
     if (now - g_camera_update < kCameraInputTimeout) {
         if (now - g_camera_mouse_time >= kCameraInputTimeout) g_camera_mouse_x = g_camera_mouse_y = 0;
         g_camera_mouse_x += dx;
@@ -542,6 +555,7 @@ static void mouse_set_capture(bool on) {
     if (on && !g_mouse_clip.update(g_window)) on = false;
     if (!on) g_mouse_clip.release();
     if (g_mouse_capture.exchange(on) == on) return;
+    if (trace_mouse_input()) log("mouse trace: capture %s", on ? "on" : "off");
     g_mouse_pointer_fallback.reset();
     g_mouse_dx=0; g_mouse_dy=0;
     {
@@ -649,6 +663,11 @@ void read_pad(PadState& p) {
             const double radius = std::min(double(kStickMax), kStickMax * 0.18 + length * gain);
             p.rx = int32_t(dx / length * radius);
             p.ry = int32_t(-dy / length * radius);
+            if (trace_mouse_input()) {
+                static std::atomic<unsigned> seen{0};
+                if (seen.load() < 12 && seen.fetch_add(1) < 12)
+                    log("mouse trace: right stick sample %d,%d", p.rx, p.ry);
+            }
         }
     }
     input_script(p);  // NX_INPUT_SCRIPT (input_script.cpp): unattended runs
@@ -744,6 +763,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             g_ignore_menu_click.store(false);
             break;
         case WM_INPUT:
+            if (trace_mouse_input()) {
+                static unsigned seen = 0;
+                if (seen < 8) {
+                    ++seen;
+                    log("mouse trace: raw event, captured=%d foreground=%d", int(g_mouse_capture.load()),
+                        int(GetForegroundWindow() == h));
+                }
+            }
             if (g_mouse_capture.load() && GetForegroundWindow() == h) {
                 RAWINPUT input{};
                 UINT size = sizeof(input);
@@ -760,6 +787,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             }
             return DefWindowProcW(h, msg, w, l);
         case WM_MOUSEMOVE:
+            if (trace_mouse_input()) {
+                static unsigned seen = 0;
+                if (seen < 8) {
+                    ++seen;
+                    log("mouse trace: pointer at %d,%d, captured=%d foreground=%d",
+                        int(short(LOWORD(l))), int(short(HIWORD(l))), int(g_mouse_capture.load()),
+                        int(GetForegroundWindow() == h));
+                }
+            }
             if (g_mouse_capture.load() && GetForegroundWindow() != h)
                 mouse_refresh_capture();
             if (g_mouse_capture.load()) {
