@@ -8,30 +8,14 @@
 #include <string_view>
 
 #include "pc_input_bindings.h"
+#include "pc_hud_badges.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
-namespace nx {
-namespace {
-using plat::PcAction;
-using Bytes = std::span<uint8_t>;
-
-unsigned read16(Bytes bytes, size_t pos) {
-    return unsigned(bytes[pos]) | (unsigned(bytes[pos + 1]) << 8);
-}
-
-uint32_t read32(Bytes bytes, size_t pos) {
-    return read16(bytes, pos) | (uint32_t(read16(bytes, pos + 2)) << 16);
-}
-
-bool starts_with(Bytes bytes, std::string_view magic) {
-    return bytes.size() >= magic.size() && std::memcmp(bytes.data(), magic.data(), magic.size()) == 0;
-}
-
-std::u16string binding_label(PcAction action) {
-    const unsigned key = plat::pc_inputs().primary_key(action);
+namespace nx::plat {
+std::u16string pc_key_label(unsigned key) {
     if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return {char16_t(key)};
     if (key >= 112 && key <= 135) {
         const auto number = std::to_string(key - 111);
@@ -56,6 +40,12 @@ std::u16string binding_label(PcAction action) {
         case 38: return u"Up";
         case 39: return u"Right";
         case 40: return u"Down";
+        case 33: return u"PgUp";
+        case 34: return u"PgDn";
+        case 35: return u"End";
+        case 36: return u"Home";
+        case 45: return u"Ins";
+        case 46: return u"Del";
     }
 #ifdef _WIN32
     wchar_t name[48]{};
@@ -65,6 +55,28 @@ std::u16string binding_label(PcAction action) {
     if (length > 0) return {name, name + length};
 #endif
     return {};
+}
+} // namespace nx::plat
+
+namespace nx {
+namespace {
+using plat::PcAction;
+using Bytes = std::span<uint8_t>;
+
+unsigned read16(Bytes bytes, size_t pos) {
+    return unsigned(bytes[pos]) | (unsigned(bytes[pos + 1]) << 8);
+}
+
+uint32_t read32(Bytes bytes, size_t pos) {
+    return read16(bytes, pos) | (uint32_t(read16(bytes, pos + 2)) << 16);
+}
+
+bool starts_with(Bytes bytes, std::string_view magic) {
+    return bytes.size() >= magic.size() && std::memcmp(bytes.data(), magic.data(), magic.size()) == 0;
+}
+
+std::u16string binding_label(PcAction action) {
+    return plat::pc_key_label(plat::pc_inputs().primary_key(action));
 }
 
 std::u16string tag_label(unsigned tag) {
@@ -153,6 +165,14 @@ void patch_messages(Bytes file) {
         offset += 16 + aligned;
     }
 }
+
+void patch_prompt_asset(Bytes file) {
+    if (starts_with(file, "FFNT")) {
+        plat::apply_pc_hud_badges(file);
+    } else {
+        patch_messages(file);
+    }
+}
 } // namespace
 
 void apply_pc_button_prompts(uint64_t address, size_t size) {
@@ -164,7 +184,7 @@ void apply_pc_button_prompts(uint64_t address, size_t size) {
     Bytes bytes(reinterpret_cast<uint8_t*>(address), size);
     if (!starts_with(bytes, "SARC") || read16(bytes, 4) != 20 || read16(bytes, 6) != 0xfeff ||
         !starts_with(bytes.subspan(20), "SFAT") || read16(bytes, 24) != 12) {
-        patch_messages(bytes);
+        patch_prompt_asset(bytes);
         return;
     }
     const size_t blobs = read32(bytes, 12);
@@ -175,7 +195,7 @@ void apply_pc_button_prompts(uint64_t address, size_t size) {
         const size_t begin = read32(bytes, node + 8);
         const size_t end = read32(bytes, node + 12);
         if (begin < end && end <= size - blobs)
-            patch_messages(bytes.subspan(blobs + begin, end - begin));
+            patch_prompt_asset(bytes.subspan(blobs + begin, end - begin));
     }
 }
 } // namespace nx

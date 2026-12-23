@@ -132,9 +132,11 @@ Press **F1** (or **Ctrl+F3**) for **Mouse** and **Display** settings. The panel
 releases the pointer and blocks game input. Click **Close** or press **F1** or
 **Esc** to return. Drag the Mouse sensitivity slider or select that row and use
 the arrow keys. Changes are saved in `recompdata/pc-settings.ini`.
-Supported button prompts in message text use your primary PC bindings. For
-example, firing shows **LMB** and swimming shows **Shift** on the default
-bindings. Set `NX_PC_PROMPTS=0` before launching to use controller prompts.
+Button prompts in message text and the shared HUD icon font use your primary PC
+bindings. For example, firing shows **LMB**, swimming shows **Shift**, and the
+plaza menu badge shows the key bound to **X**. Relaunch after changing bindings in
+RecompLauncher to refresh those labels. Set `NX_PC_PROMPTS=0` before launching
+to use controller prompts.
 Switch Pro buttons, sticks and gyro are available through SDL3.
 
 Everything made by this integration stays in `recompdata`: saves in `saves`,
