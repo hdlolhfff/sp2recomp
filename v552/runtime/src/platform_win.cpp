@@ -35,6 +35,7 @@
 #include "recomp_paths.h"
 #include "mouse_gyro.h"
 #include "mouse_auto_capture.h"
+#include "mouse_pointer_fallback.h"
 #include "mouse_cursor_clip.h"
 #include "switch_pro_win.h"
 #include "timer_win.h"  // PATCH-TIMER-RESOLUTION
@@ -395,6 +396,9 @@ std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0};
 POINT g_mouse_last{};
 bool g_mouse_have_last = false;
 static bool g_raw_mouse = false;
+static constexpr UINT_PTR kMousePointerTimer = 0x535033;
+static MousePointerFallback g_mouse_pointer_fallback;
+static bool g_mouse_pointer_timer = false;
 static bool g_invert_mouse_x = false; // Window thread only.
 static bool g_invert_mouse_y = false; // Window thread only.
 
@@ -486,6 +490,22 @@ static void mouse_motion(int32_t dx, int32_t dy) {
         g_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
     }
 }
+
+static void flush_mouse_pointer(HWND window) {
+    KillTimer(window, kMousePointerTimer);
+    if (!g_mouse_pointer_timer) return;
+    g_mouse_pointer_timer = false;
+    int32_t dx = 0, dy = 0;
+    if (g_mouse_pointer_fallback.take(dx, dy) &&
+        g_mouse_capture.load() && GetForegroundWindow() == window) {
+        static bool reported = false;
+        if (!reported) {
+            log("mouse: using window movement when relative input is unavailable");
+            reported = true;
+        }
+        mouse_motion(dx, dy);
+    }
+}
 bool read_mouse_gyro(unsigned sensor, MouseGyroSample& sample) {
     if(nx::display::settings().panel_open.load())return false;
     if(!g_window || GetForegroundWindow()!=g_window)return false; // PATCH-GYRO-STREAM-CONTINUITY
@@ -522,6 +542,7 @@ static void mouse_set_capture(bool on) {
     if (on && !g_mouse_clip.update(g_window)) on = false;
     if (!on) g_mouse_clip.release();
     if (g_mouse_capture.exchange(on) == on) return;
+    g_mouse_pointer_fallback.reset();
     g_mouse_dx=0; g_mouse_dy=0;
     {
         std::lock_guard lock(g_mouse_motion_mutex);
@@ -642,6 +663,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             log("window closed");
             ExitProcess(0);
         case WM_TIMER:
+            if (w == kMousePointerTimer) {
+                flush_mouse_pointer(h);
+                return 0;
+            }
             if (w == kFpsTimer) {
                 if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) g_settings_click_blocked = false;
                 mouse_refresh_capture();
@@ -722,10 +747,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (g_mouse_capture.load() && GetForegroundWindow() == h) {
                 RAWINPUT input{};
                 UINT size = sizeof(input);
-                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &input, &size,
-                                    sizeof(RAWINPUTHEADER)) == sizeof(input) &&
+                const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &input, &size,
+                                                   sizeof(RAWINPUTHEADER));
+                if (bytes != UINT(-1) && bytes >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) &&
                     input.header.dwType == RIM_TYPEMOUSE && !(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-                    mouse_motion(input.data.mouse.lLastX, input.data.mouse.lLastY);
+                    const auto& mouse = input.data.mouse;
+                    if (mouse.lLastX || mouse.lLastY) {
+                        g_mouse_pointer_fallback.relative(monotonic_ns());
+                        mouse_motion(mouse.lLastX, mouse.lLastY);
+                    }
                 }
             }
             return DefWindowProcW(h, msg, w, l);
@@ -736,7 +766,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 POINT c{};
                 GetCursorPos(&c);
                 if (g_mouse_have_last) {
-                    if (!g_raw_mouse) mouse_motion(c.x - g_mouse_last.x, c.y - g_mouse_last.y);
+                    const LONG dx = c.x - g_mouse_last.x;
+                    const LONG dy = c.y - g_mouse_last.y;
+                    if (!g_raw_mouse) {
+                        mouse_motion(dx, dy);
+                    } else if (g_mouse_pointer_fallback.pointer(dx, dy, monotonic_ns()) && !g_mouse_pointer_timer) {
+                        g_mouse_pointer_timer = true;
+                        if (!SetTimer(h, kMousePointerTimer, USER_TIMER_MINIMUM, nullptr)) flush_mouse_pointer(h);
+                    }
                     g_mouse_last = c;
                     // Re-centre once the cursor drifts away from the middle, so it never pins against a screen edge.
                     RECT r{};

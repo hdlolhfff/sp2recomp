@@ -16,7 +16,7 @@ code=r'''
 #include <cstdint>
 #include <iostream>
 #include <mutex>
-'''+f'#include "{root}/runtime/src/mouse_auto_capture.h"\n#include "{root}/runtime/src/pc_input_bindings.h"\n'+r'''
+'''+f'#include "{root}/runtime/src/mouse_auto_capture.h"\n#include "{root}/runtime/src/mouse_pointer_fallback.h"\n#include "{root}/runtime/src/pc_input_bindings.h"\n'+r'''
 using nx::plat::MouseAutoCapture;
 using HWND=void*;
 constexpr bool FALSE=false,TRUE=true;
@@ -28,6 +28,7 @@ std::atomic<bool>g_mouse_capture{false};std::atomic<int32_t>g_mouse_dx{0},g_mous
 uint64_t g_camera_update=0,g_camera_mouse_time=0;
 double g_camera_mouse_x=0,g_camera_mouse_y=0;
 MouseAutoCapture g_mouse_auto;
+nx::plat::MousePointerFallback g_mouse_pointer_fallback;
 struct Clip{bool owned=false;bool update(HWND w){owned=w&&w==foreground&&!iconic&&geometry;return owned;}void release(){owned=false;}}g_mouse_clip;
 namespace nx::display {struct State{std::atomic<bool>panel_open{false};};State& settings(){static State s;return s;}}
 struct MouseGyroSample{int origin;};
@@ -71,13 +72,25 @@ int main(){
  geometry=false;refresh();assert(!g_mouse_capture);geometry=true;refresh();assert(g_mouse_capture);
  enabled=false;refresh();assert(!g_mouse_capture);enabled=true;refresh();assert(g_mouse_capture);
  g_mouse_dx=100;g_mouse_dy=-100;g_camera_mouse_x=40;g_camera_mouse_y=-80;
+ assert(g_mouse_pointer_fallback.pointer(16,8,monotonic_ns()));
  foreground=nullptr;refresh();assert(!g_mouse_capture&&g_mouse_dx==0&&g_mouse_dy==0);
  assert(g_camera_mouse_x==0&&g_camera_mouse_y==0);
  foreground=g_window;refresh();assert(g_mouse_capture&&g_mouse_dx==0&&g_mouse_dy==0);
+ int32_t dx=0,dy=0;
+ assert(!g_mouse_pointer_fallback.take(dx,dy));
+ assert(g_mouse_pointer_fallback.pointer(8,-3,100'000'000));
+ assert(g_mouse_pointer_fallback.pointer(1,7,102'000'000));
+ assert(g_mouse_pointer_fallback.take(dx,dy)&&dx==9&&dy==4);
+ assert(g_mouse_pointer_fallback.pointer(7,1,103'000'000));
+ g_mouse_pointer_fallback.relative(104'000'000);
+ assert(!g_mouse_pointer_fallback.take(dx,dy));
+ assert(!g_mouse_pointer_fallback.pointer(7,1,105'000'000));
+ assert(g_mouse_pointer_fallback.pointer(-5,3,130'000'000));
+ assert(g_mouse_pointer_fallback.take(dx,dy)&&dx==-5&&dy==3);
  g_mouse_auto.closing=true;refresh();assert(!g_mouse_capture&&cursor_balance==0);
  nx::plat::PcKeyBinding keys;assert(keys.parse("112")&&keys.pressed([](int key){return key==112;}));
  assert(!keys.parse("114")&&!keys.parse("122"));
- std::cout<<"PASS actual capture/gyro entrypoints: automatic focus, panel return, nested system loops, clipping failure, cursor balance, stale-delta reset, Pro gyro and F1 settings\n";
+ std::cout<<"PASS capture and gyro entrypoints, cursor fallback, raw-event deduplication, and F1 settings\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='sp2-auto-mouse-') as temporary:
