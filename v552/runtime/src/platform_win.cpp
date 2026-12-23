@@ -395,6 +395,7 @@ std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0};
 POINT g_mouse_last{};
 bool g_mouse_have_last = false;
 static bool g_raw_mouse = false;
+static bool g_invert_mouse_x = false; // Window thread only.
 static bool g_invert_mouse_y = false; // Window thread only.
 
 static std::atomic<bool>& mouse_enabled() {
@@ -467,6 +468,7 @@ bool take_direct_mouse_aim(double& yaw, double& pitch) {
 
 static void mouse_motion(int32_t dx, int32_t dy) {
     if (!dx && !dy) return;
+    if (g_invert_mouse_x) dx = dx == INT32_MIN ? INT32_MAX : -dx;
     if (g_invert_mouse_y) dy = dy == INT32_MIN ? INT32_MAX : -dy;
     const uint64_t now = monotonic_ns();
     std::lock_guard lock(g_mouse_motion_mutex);

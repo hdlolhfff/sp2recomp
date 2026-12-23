@@ -16,16 +16,18 @@ static std::filesystem::path settings_path() {
 static bool settings_load(bool fullscreen) {
     FILE* file = _wfopen(settings_path().c_str(), L"r");
     if (!file) return fullscreen;
-    int mouse, invert, fsr, sharpen, overlay, full;
+    int mouse, invert_y, fsr, sharpen, overlay, full;
+    int invert_x = 0;
     double gyro, stick;
     const int fields = std::fscanf(file, "[PC settings v1]\nMouseAim=%d\nInvertY=%d\nGyroSensitivity=%lf\n"
-        "MouseSensitivity=%lf\nFSR=%d\nSharpening=%d\nPerformanceOverlay=%d\nFullscreen=%d",
-        &mouse, &invert, &gyro, &stick, &fsr, &sharpen, &overlay, &full);
+        "MouseSensitivity=%lf\nFSR=%d\nSharpening=%d\nPerformanceOverlay=%d\nFullscreen=%d\nInvertX=%d",
+        &mouse, &invert_y, &gyro, &stick, &fsr, &sharpen, &overlay, &full, &invert_x);
     std::fclose(file);
-    if (fields != 8 || !std::isfinite(gyro) || gyro < 0.001 || gyro > 10 ||
+    if (fields < 8 || !std::isfinite(gyro) || gyro < 0.001 || gyro > 10 ||
         !std::isfinite(stick) || stick <= 0 || stick > 10 || sharpen < 0 || sharpen > 200) return fullscreen;
     mouse_enabled().store(mouse != 0);
-    g_invert_mouse_y = invert != 0;
+    g_invert_mouse_y = invert_y != 0;
+    g_invert_mouse_x = invert_x != 0;
     mouse_gyro_sens() = gyro;
     mouse_stick_sensitivity().store(stick);
     nx::display::settings().fsr.store(fsr != 0);
@@ -43,9 +45,10 @@ static void settings_save() {
     if (file) {
         auto& display = nx::display::settings();
         const bool written = std::fprintf(file, "[PC settings v1]\nMouseAim=%d\nInvertY=%d\nGyroSensitivity=%.8g\n"
-            "MouseSensitivity=%.8g\nFSR=%d\nSharpening=%u\nPerformanceOverlay=%d\nFullscreen=%d\n",
+            "MouseSensitivity=%.8g\nFSR=%d\nSharpening=%u\nPerformanceOverlay=%d\nFullscreen=%d\nInvertX=%d\n",
             int(mouse_on()), int(g_invert_mouse_y), mouse_gyro_sens(), mouse_stick_sensitivity().load(),
-            int(display.fsr.load()), display.sharpness.load(), int(g_fps_enabled), int(g_fullscreen)) > 0;
+            int(display.fsr.load()), display.sharpness.load(), int(g_fps_enabled), int(g_fullscreen),
+            int(g_invert_mouse_x)) > 0;
         const bool closed = std::fclose(file) == 0;
         saved = written && closed && MoveFileExW(temporary.c_str(), path.c_str(),
                                                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -59,7 +62,7 @@ static constexpr int kPanelWidth = 590;
 static constexpr int kPanelHeight = 366;
 static constexpr int kFirstRow = 133;
 static constexpr int kRowHeight = 44;
-static constexpr int kSettingsRows[] = {3, 4};
+static constexpr int kSettingsRows[] = {4, 4};
 static constexpr int kSliderStart = 330;
 static constexpr int kSliderEnd = 499;
 static constexpr int kSensitivityMin = 25;
@@ -123,6 +126,7 @@ static void settings_panel_action(int direction) {
             case 0: mouse_enabled().store(!mouse_on()); break;
             case 1: set_sensitivity_percent(sensitivity_percent() + direction * kSensitivityStep); break;
             case 2: g_invert_mouse_y = !g_invert_mouse_y; break;
+            case 3: g_invert_mouse_x = !g_invert_mouse_x; break;
         }
     } else {
         auto& display = nx::display::settings();
@@ -147,6 +151,7 @@ static const wchar_t* setting_value(int row, wchar_t* number, size_t length) {
                 std::swprintf(number, length, L"%d%%", sensitivity_percent());
                 return number;
             case 2: return on_off(g_invert_mouse_y);
+            case 3: return on_off(g_invert_mouse_x);
         }
     } else {
         switch (row) {
@@ -205,7 +210,7 @@ static void settings_panel_paint(HWND window) {
              g_settings_tab == tab ? accent : white, DT_CENTER);
     }
     static constexpr const wchar_t* labels[][4] = {
-        {L"Mouse aiming", L"Sensitivity", L"Invert vertical aim"},
+        {L"Mouse aiming", L"Sensitivity", L"Invert vertical aim", L"Invert horizontal aim"},
         {L"Fullscreen upscaling (FSR 1)", L"FSR sharpening stops", L"FPS and memory display", L"Fullscreen"}
     };
     for (int row = 0; row < kSettingsRows[g_settings_tab]; ++row) {

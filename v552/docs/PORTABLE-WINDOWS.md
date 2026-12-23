@@ -130,8 +130,8 @@ Mouse aim uses raw Windows mouse movement when available. The normal player
 camera accepts direct rotation; other camera paths use the original input mode.
 Press **F1** (or **Ctrl+F3**) for **Mouse** and **Display** settings. The panel
 releases the pointer and blocks game input. Click **Close** or press **F1** or
-**Esc** to return. Drag the Mouse sensitivity slider or select that row and use
-the arrow keys. Changes are saved in `recompdata/pc-settings.ini`.
+**Esc** to return. The Mouse tab has a sensitivity slider and separate toggles for
+horizontal and vertical aim inversion. Changes are saved in `recompdata/pc-settings.ini`.
 Button prompts in message text and the shared HUD icon font use your primary PC
 bindings. For example, firing shows **LMB**, swimming shows **Shift**, and the
 plaza menu badge shows the key bound to **X**. Relaunch after changing bindings in
