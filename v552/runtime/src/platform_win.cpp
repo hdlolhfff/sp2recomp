@@ -451,7 +451,7 @@ bool take_direct_mouse_aim(double& yaw, double& pitch) {
         g_mouse_dy.store(0, std::memory_order_relaxed);
     }
     g_camera_update = now;
-    const double degrees_per_count = 0.085 * mouse_stick_sensitivity().load();
+    const double degrees_per_count = 0.22 * mouse_stick_sensitivity().load();
     const bool fresh = now - g_camera_mouse_time < kCameraInputTimeout;
     yaw = fresh ? -g_camera_mouse_x * degrees_per_count * 0.017453292519943295 : 0;
     pitch = fresh ? -g_camera_mouse_y * degrees_per_count : 0;
@@ -478,7 +478,7 @@ static void mouse_motion(int32_t dx, int32_t dy) {
         return;
     }
     if (mouse_gyro_on()) {
-        g_mouse_motion.move(dx, dy, mouse_gyro_sens(), now);
+        g_mouse_motion.move(dx, dy, std::min(mouse_gyro_sens() * 3.0, 10.0), now);
     } else {
         g_mouse_dx.fetch_add(dx, std::memory_order_relaxed);
         g_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
@@ -619,10 +619,13 @@ void read_pad(PadState& p) {
         const int32_t dx = g_mouse_dx.exchange(0, std::memory_order_relaxed);
         const int32_t dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
         if (dx || dy) {
-            const double k = mouse_stick_sensitivity().load() * 128.0;
-            auto cl = [](double v) { return int32_t(std::max(-double(kStickMax), std::min(double(kStickMax), v))); };
-            p.rx = cl(dx * k);
-            p.ry = cl(-double(dy) * k);  // screen down is stick down
+            // Keep slow mouse movement above the guest stick's inner dead zone.
+            // Radial scaling preserves the direction of a diagonal input.
+            const double length = std::hypot(double(dx), double(dy));
+            const double gain = mouse_stick_sensitivity().load() * 384.0;
+            const double radius = std::min(double(kStickMax), kStickMax * 0.18 + length * gain);
+            p.rx = int32_t(dx / length * radius);
+            p.ry = int32_t(-dy / length * radius);
         }
     }
     input_script(p);  // NX_INPUT_SCRIPT (input_script.cpp): unattended runs

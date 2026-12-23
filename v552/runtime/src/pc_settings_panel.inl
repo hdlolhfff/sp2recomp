@@ -6,6 +6,7 @@ static std::atomic<bool> g_ignore_menu_click{false};
 static int g_settings_tab = 0;
 static int g_settings_row = 0;
 static bool g_settings_save_failed = false;
+static bool g_sensitivity_drag = false;
 
 static std::filesystem::path settings_path() {
     const char* portable = std::getenv("RECOMPLAUNCHER_DATA");
@@ -59,6 +60,35 @@ static constexpr int kPanelHeight = 366;
 static constexpr int kFirstRow = 133;
 static constexpr int kRowHeight = 44;
 static constexpr int kSettingsRows[] = {3, 4};
+static constexpr int kSliderStart = 330;
+static constexpr int kSliderEnd = 499;
+static constexpr int kSensitivityMin = 25;
+static constexpr int kSensitivityMax = 500;
+static constexpr int kSensitivityStep = 5;
+
+static int sensitivity_percent() {
+    return int(std::lround(100 * mouse_stick_sensitivity().load()));
+}
+
+static void set_sensitivity_percent(int percent) {
+    const double next = std::clamp(percent, kSensitivityMin, kSensitivityMax) / 100.0;
+    const double previous = mouse_stick_sensitivity().exchange(next);
+    mouse_gyro_sens() = std::clamp(mouse_gyro_sens() * (next / previous), 0.001, 10.0);
+}
+
+static void sensitivity_from_pointer(int x) {
+    constexpr int steps = (kSensitivityMax - kSensitivityMin) / kSensitivityStep;
+    const int step = MulDiv(std::clamp(x, kSliderStart, kSliderEnd) - kSliderStart, steps, kSliderEnd - kSliderStart);
+    set_sensitivity_percent(kSensitivityMin + step * kSensitivityStep);
+    InvalidateRect(g_settings_window, nullptr, FALSE);
+}
+
+static void finish_sensitivity_drag() {
+    if (!g_sensitivity_drag) return;
+    g_sensitivity_drag = false;
+    if (GetCapture() == g_settings_window) ReleaseCapture();
+    settings_save();
+}
 
 static void settings_panel_position() {
     if (!g_settings_window) return;
@@ -80,6 +110,7 @@ static void settings_panel_position() {
 static void settings_panel_close() {
     auto& panel_open = nx::display::settings().panel_open;
     if (!panel_open.load()) return;
+    finish_sensitivity_drag();
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) g_ignore_menu_click.store(true);
     panel_open.store(false);
     if (g_settings_window) ShowWindow(g_settings_window, SW_HIDE);
@@ -90,12 +121,7 @@ static void settings_panel_action(int direction) {
     if (g_settings_tab == 0) {
         switch (g_settings_row) {
             case 0: mouse_enabled().store(!mouse_on()); break;
-            case 1: {
-                const double factor = direction < 0 ? 1 / 1.1 : 1.1;
-                mouse_gyro_sens() = std::clamp(mouse_gyro_sens() * factor, 0.001, 10.0);
-                mouse_stick_sensitivity().store(std::clamp(mouse_stick_sensitivity().load() * factor, 0.01, 10.0));
-                break;
-            }
+            case 1: set_sensitivity_percent(sensitivity_percent() + direction * kSensitivityStep); break;
             case 2: g_invert_mouse_y = !g_invert_mouse_y; break;
         }
     } else {
@@ -118,7 +144,7 @@ static const wchar_t* setting_value(int row, wchar_t* number, size_t length) {
         switch (row) {
             case 0: return on_off(mouse_on());
             case 1:
-                std::swprintf(number, length, L"%.0f%%", 100 * mouse_stick_sensitivity().load());
+                std::swprintf(number, length, L"%d%%", sensitivity_percent());
                 return number;
             case 2: return on_off(g_invert_mouse_y);
         }
@@ -184,12 +210,22 @@ static void settings_panel_paint(HWND window) {
     };
     for (int row = 0; row < kSettingsRows[g_settings_tab]; ++row) {
         const int y = kFirstRow + row * kRowHeight;
-        const bool adjust = row == 1;
+        const bool slider = g_settings_tab == 0 && row == 1;
         box(24, y, 566, y + 38, row == g_settings_row ? selected : tile);
         wchar_t number[32]{};
         text(labels[g_settings_tab][row], 38, y, 378, y + 38, white);
-        text(setting_value(row, number, std::size(number)), 432, y, 510, y + 38, accent, DT_CENTER);
-        if (adjust) {
+        const auto* value = setting_value(row, number, std::size(number));
+        if (slider) {
+            const int handle = kSliderStart + MulDiv(std::clamp(sensitivity_percent(), kSensitivityMin, kSensitivityMax)
+                - kSensitivityMin, kSliderEnd - kSliderStart, kSensitivityMax - kSensitivityMin);
+            box(kSliderStart, y + 17, kSliderEnd, y + 21, muted);
+            box(kSliderStart, y + 17, handle, y + 21, accent);
+            box(handle - 5, y + 11, handle + 5, y + 27, accent);
+            text(value, 508, y, 557, y + 38, accent, DT_RIGHT);
+        } else {
+            text(value, 432, y, 510, y + 38, accent, DT_CENTER);
+        }
+        if (g_settings_tab == 1 && row == 1) {
             text(L"−", 388, y, 432, y + 38, white, DT_CENTER);
             text(L"+", 510, y, 554, y + 38, white, DT_CENTER);
         }
@@ -222,15 +258,33 @@ static LRESULT CALLBACK settings_panel_proc(HWND window, UINT msg, WPARAM w, LPA
                     const int row = (y - kFirstRow) / kRowHeight;
                     if (row < kSettingsRows[g_settings_tab] && (y - kFirstRow) % kRowHeight < 38) {
                         g_settings_row = row;
-                        if (row != 1 || (x >= 388 && x < 432) || (x >= 510 && x < 554))
+                        if (g_settings_tab == 0 && row == 1) {
+                            if (x >= kSliderStart - 8 && x <= kSliderEnd + 8) {
+                                g_sensitivity_drag = true;
+                                SetCapture(window);
+                                sensitivity_from_pointer(x);
+                            }
+                        } else if (row != 1 || (x >= 388 && x < 432) || (x >= 510 && x < 554)) {
                             settings_panel_action(x < 432 && row == 1 ? -1 : 1);
+                        }
                         InvalidateRect(window, nullptr, FALSE);
                     }
                 }
             }
             return 0;
+        case WM_MOUSEMOVE:
+            if (g_sensitivity_drag) {
+                RECT client{};
+                GetClientRect(window, &client);
+                sensitivity_from_pointer(MulDiv(short(LOWORD(l)), kPanelWidth, client.right));
+            }
+            return 0;
         case WM_LBUTTONUP:
             g_settings_click_blocked = false;
+            finish_sensitivity_drag();
+            return 0;
+        case WM_CAPTURECHANGED:
+            finish_sensitivity_drag();
             return 0;
         case WM_PAINT:
             settings_panel_paint(window);

@@ -130,7 +130,8 @@ Mouse aim uses raw Windows mouse movement when available. The normal player
 camera accepts direct rotation; other camera paths use the original input mode.
 Press **F1** (or **Ctrl+F3**) for **Mouse** and **Display** settings. The panel
 releases the pointer and blocks game input. Click **Close** or press **F1** or
-**Esc** to return. Changes are saved in `recompdata/pc-settings.ini`.
+**Esc** to return. Drag the Mouse sensitivity slider or select that row and use
+the arrow keys. Changes are saved in `recompdata/pc-settings.ini`.
 Supported button prompts in message text use your primary PC bindings. For
 example, firing shows **LMB** and swimming shows **Shift** on the default
 bindings. Set `NX_PC_PROMPTS=0` before launching to use controller prompts.
