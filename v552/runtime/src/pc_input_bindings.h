@@ -52,6 +52,13 @@ public:
         }
     }
     template<class KeyDown> bool pressed(PcAction action,KeyDown down) const { return bindings_[unsigned(action)].pressed(down); }
+    unsigned primary_key(PcAction action) const {
+        const auto& binding = bindings_[unsigned(action)];
+        for (unsigned i = 0; i < binding.count; ++i) {
+            if (binding.keys[i] != 112) return binding.keys[i]; // F1 opens settings.
+        }
+        return 0;
+    }
 };
 inline const PcInputBindings& pc_inputs() { static PcInputBindings inputs; return inputs; }
 } // namespace nx::plat

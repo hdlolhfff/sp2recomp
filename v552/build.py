@@ -2,15 +2,18 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import os
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent
-CXX = Path.home() / 'llvm-mingw/bin/x86_64-w64-mingw32-clang++'
-OUT = ROOT / 'obj-win'
+COMPILER = 'x86_64-w64-mingw32-clang++' + ('.exe' if os.name == 'nt' else '')
+CXX = Path(os.environ.get('SP2_CXX', Path.home() / 'llvm-mingw/bin' / COMPILER))
+VULKAN_INCLUDE = Path(os.environ.get('SP2_VULKAN_INCLUDE', Path.home() / 'vkheaders/include'))
+OUT = Path('obj-win')
 FLAGS = ['-std=c++20', '-O1', '-w', '-DVK_USE_PLATFORM_WIN32_KHR',
          '-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00',
-         '-Iruntime/include', '-Iruntime/src', f'-I{Path.home()}/vkheaders/include']
+         '-Iruntime/include', '-Iruntime/src', '-isystem', str(VULKAN_INCLUDE)]
 
 
 def source_flags(src):
@@ -21,11 +24,13 @@ def source_flags(src):
 
 
 def compile_one(src):
-    obj = OUT / src.with_suffix('.o')
+    output = OUT / src.with_suffix('.o')
+    obj = ROOT / output
     dep = obj.with_suffix('.d')
     stamp = obj.with_suffix('.command.json')
     log = obj.with_suffix('.log')
-    args = [str(CXX), *source_flags(src), '-MMD', '-MF', str(dep), '-c', str(src), '-o', str(obj)]
+    args = [str(CXX), *source_flags(src), '-MMD', '-MF', output.with_suffix('.d').as_posix(),
+            '-c', src.as_posix(), '-o', output.as_posix()]
     if obj.exists() and dep.exists() and stamp.exists():
         dependencies = dep.read_text().replace('\\\n', '').split(':', 1)[1].split()
         if (json.loads(stamp.read_text()) == args and
@@ -54,6 +59,8 @@ def main():
     apply_resolution()
     from patch_yaz0_guard import apply as apply_yaz0_guard
     apply_yaz0_guard()
+    from patch_mouse_aim import apply as apply_mouse_aim
+    apply_mouse_aim()
     sources = sorted(p.relative_to(ROOT) for name in ('main', 'sdk')
                      for p in (ROOT / 'gen' / name).glob('*.cpp'))
     if not sources:
@@ -80,14 +87,14 @@ def main():
         raise SystemExit(f'{len(failures)} compilation failures; see obj-win/**/*.log')
     if opts.modules_only:
         return
-    objects = [str(OUT / src.with_suffix('.o')) for src in sources]
-    response = OUT / 'link.rsp'
+    objects = [(OUT / src.with_suffix('.o')).as_posix() for src in sources]
+    response = ROOT / OUT / 'link.rsp'
     response.write_text('\n'.join(objects))
-    args = [str(CXX), '-o', str(ROOT / 'sp2-v552.exe'), f'@{response}',
+    args = [str(CXX), '-o', 'sp2-v552.exe', '@obj-win/link.rsp',
             '-lxaudio2_8', '-lxinput', '-ldbghelp', '-lole32', '-loleaut32', '-luuid',
             '-luser32', '-lgdi32', '-lshell32', '-lshlwapi', '-ladvapi32', '-lws2_32',
             '-lwinmm', '-lversion', '-static']
-    with (OUT / 'link.log').open('w') as stream:
+    with (ROOT / OUT / 'link.log').open('w') as stream:
         subprocess.run(args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, check=True)
     print(f'Built {ROOT / "sp2-v552.exe"}', flush=True)
 

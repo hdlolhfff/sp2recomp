@@ -18,8 +18,11 @@ This does not build or replace the legacy standalone launcher.
 
 ## Build the game runtime
 
-Use Linux/WSL with Python 3, LLVM-MinGW at `~/llvm-mingw`, and Vulkan-Headers at
-`~/vkheaders`. The commands below generate code only from your own merged USA
+Use Python 3, LLVM-MinGW at `~/llvm-mingw`, and Vulkan-Headers at
+`~/vkheaders`. On Windows, set `SP2_CXX` to the LLVM-MinGW compiler executable
+and `SP2_VULKAN_INCLUDE` to the Vulkan-Headers include directory. These
+variables also override the default locations in Linux/WSL.
+The commands below generate code only from your own merged USA
 v5.5.2 ExeFS. Keep its `main` and `sdk` files outside version control.
 
 ```sh

@@ -32,6 +32,7 @@
 #include "platform.h"
 #include "display_settings.h"
 #include "pc_input_bindings.h"
+#include "recomp_paths.h"
 #include "mouse_gyro.h"
 #include "mouse_auto_capture.h"
 #include "mouse_cursor_clip.h"
@@ -370,8 +371,6 @@ static LRESULT CALLBACK fps_overlay_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 
 static void fps_overlay_create(HWND owner) {
     if (headless()) return;
-    const char* env = std::getenv("NX_FPS_OVERLAY");
-    g_fps_enabled = !(env && env[0] == '0');
     WNDCLASSW wc{};
     wc.lpfnWndProc = fps_overlay_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -395,19 +394,23 @@ MouseCursorClip g_mouse_clip;
 std::atomic<int32_t> g_mouse_dx{0}, g_mouse_dy{0};
 POINT g_mouse_last{};
 bool g_mouse_have_last = false;
+static bool g_raw_mouse = false;
+static bool g_invert_mouse_y = false; // Window thread only.
 
-static bool mouse_on() {
-    static const bool on = [] {
+static std::atomic<bool>& mouse_enabled() {
+    static std::atomic<bool> on = [] {
         const char* e = std::getenv("NX_MOUSE");
         return !(e && e[0] == '0');
     }();
     return on;
 }
+static bool mouse_on() { return mouse_enabled().load(); }
 
-static double mouse_sens() {
-    static const double s = [] {
+static std::atomic<double>& mouse_stick_sensitivity() {
+    static std::atomic<double> s = [] {
         const char* e = std::getenv("NX_MOUSE_SENS");
-        return e && *e ? std::atof(e) : 1.0;
+        const double value = e && *e ? std::atof(e) : 1.0;
+        return std::isfinite(value) && value > 0 && value <= 10 ? value : 1.0;
     }();
     return s;
 }
@@ -429,10 +432,57 @@ static double& mouse_gyro_sens() {
 }
 static std::mutex g_mouse_motion_mutex;
 static MouseGyro g_mouse_motion;
-static void mouse_motion(int32_t dx, int32_t dy) {
-    if (!mouse_gyro_on()) return;
+static constexpr uint64_t kCameraInputTimeout = 160'000'000;
+static uint64_t g_camera_update = 0;
+static uint64_t g_camera_mouse_time = 0;
+static double g_camera_mouse_x = 0, g_camera_mouse_y = 0;
+
+bool take_direct_mouse_aim(double& yaw, double& pitch) {
+    static const bool enabled = [] {
+        const char* mode = std::getenv("NX_MOUSE_DIRECT");
+        return !mode || mode[0] != '0';
+    }();
+    if (!enabled) return false;
     std::lock_guard lock(g_mouse_motion_mutex);
-    g_mouse_motion.move(dx,dy,mouse_gyro_sens(),monotonic_ns());
+    if (!g_mouse_capture.load() || nx::display::settings().panel_open.load()) return false;
+    const uint64_t now = monotonic_ns();
+    if (now - g_camera_update >= kCameraInputTimeout) {
+        g_mouse_dx.store(0, std::memory_order_relaxed);
+        g_mouse_dy.store(0, std::memory_order_relaxed);
+    }
+    g_camera_update = now;
+    const double degrees_per_count = 0.085 * mouse_stick_sensitivity().load();
+    const bool fresh = now - g_camera_mouse_time < kCameraInputTimeout;
+    yaw = fresh ? -g_camera_mouse_x * degrees_per_count * 0.017453292519943295 : 0;
+    pitch = fresh ? -g_camera_mouse_y * degrees_per_count : 0;
+    g_camera_mouse_x = g_camera_mouse_y = 0;
+    if (yaw == 0 && pitch == 0) return false;
+    static bool reported = false;
+    if (!reported) {
+        log("mouse: direct player camera input active");
+        reported = true;
+    }
+    return true;
+}
+
+static void mouse_motion(int32_t dx, int32_t dy) {
+    if (!dx && !dy) return;
+    if (g_invert_mouse_y) dy = dy == INT32_MIN ? INT32_MAX : -dy;
+    const uint64_t now = monotonic_ns();
+    std::lock_guard lock(g_mouse_motion_mutex);
+    if (now - g_camera_update < kCameraInputTimeout) {
+        if (now - g_camera_mouse_time >= kCameraInputTimeout) g_camera_mouse_x = g_camera_mouse_y = 0;
+        g_camera_mouse_x += dx;
+        g_camera_mouse_y += dy;
+        g_camera_mouse_time = now;
+        return;
+    }
+    if (mouse_gyro_on()) {
+        g_mouse_motion.move(dx, dy, mouse_gyro_sens(), now);
+    } else {
+        g_mouse_dx.fetch_add(dx, std::memory_order_relaxed);
+        g_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
+    }
 }
 bool read_mouse_gyro(unsigned sensor, MouseGyroSample& sample) {
     if(nx::display::settings().panel_open.load())return false;
@@ -473,6 +523,8 @@ static void mouse_set_capture(bool on) {
     g_mouse_dx=0; g_mouse_dy=0;
     {
         std::lock_guard lock(g_mouse_motion_mutex);
+        g_camera_update = g_camera_mouse_time = 0;
+        g_camera_mouse_x = g_camera_mouse_y = 0;
         g_mouse_motion.capture(on,monotonic_ns());
     }
     if (on) {
@@ -491,83 +543,22 @@ static void mouse_refresh_capture() {
     set_switch_pro_focus(g_mouse_auto.focused&&!g_mouse_auto.closing&&foreground&&!panel&&(!g_mouse_capture.load()||!mouse_gyro_on()));
 }
 
-static HWND g_settings_window=nullptr;
-static unsigned g_settings_row=0;
-static void settings_panel_position(){
-    if(!g_settings_window)return;
-    if(!nx::display::settings().panel_open.load()||!g_window||IsIconic(g_window)||GetForegroundWindow()!=g_window){ShowWindow(g_settings_window,SW_HIDE);return;}
-    RECT client{};GetClientRect(g_window,&client);
-    const UINT dpi=std::max<UINT>(96,GetDpiForWindow(g_window));
-    const int width=MulDiv(540,dpi,96),height=MulDiv(360,dpi,96);
-    POINT origin{std::max(0L,(client.right-width)/2),std::max(0L,(client.bottom-height)/2)};
-    ClientToScreen(g_window,&origin);
-    SetWindowPos(g_settings_window,HWND_TOP,origin.x,origin.y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    InvalidateRect(g_settings_window,nullptr,FALSE);
-}
-static void settings_panel_close(){
-    nx::display::settings().panel_open.store(false);
-    if(g_settings_window)ShowWindow(g_settings_window,SW_HIDE);
-    mouse_refresh_capture();
-}
-static void settings_panel_action(int direction){
-    auto& state=nx::display::settings();
-    switch(g_settings_row){
-        case 0:state.fsr.store(!state.fsr.load());log("display panel: FSR request %s",state.fsr.load()?"on":"off");break;
-        case 1:state.adjust_sharpness(direction);break;
-        case 2:g_fps_enabled=!g_fps_enabled;fps_overlay_tick();break;
-        case 3:toggle_fullscreen(g_window);break;
-    }
-    settings_panel_position();
-}
-static LRESULT CALLBACK settings_panel_proc(HWND h,UINT msg,WPARAM w,LPARAM l){
-    if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
-    if(msg==WM_ERASEBKGND)return 1;
-    if(msg==WM_LBUTTONDOWN){
-        const UINT dpi=std::max<UINT>(96,GetDpiForWindow(g_window));
-        const int y=MulDiv(int(short(HIWORD(l))),96,dpi);
-        if(y>=76&&y<220){g_settings_row=unsigned((y-76)/36);settings_panel_action(1);}
-        return 0;
-    }
-    if(msg==WM_PAINT){
-        PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);RECT all{};GetClientRect(h,&all);
-        HBRUSH background=CreateSolidBrush(RGB(18,22,29));FillRect(dc,&all,background);DeleteObject(background);
-        const UINT dpi=std::max<UINT>(96,GetDpiForWindow(g_window));
-        HFONT font=CreateFontW(-MulDiv(16,dpi,96),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-        HGDIOBJ old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(230,240,245));
-        auto line=[&](int y,const wchar_t* value){RECT r{MulDiv(20,dpi,96),MulDiv(y,dpi,96),all.right-MulDiv(16,dpi,96),all.bottom};DrawTextW(dc,value,-1,&r,DT_LEFT|DT_NOPREFIX|DT_SINGLELINE);};
-        line(14,L"Display settings — current session");
-        line(42,L"Up/Down: select   Left/Right: change   Esc: close");
-        RECT selected{MulDiv(12,dpi,96),MulDiv(76+int(g_settings_row)*36,dpi,96),all.right-MulDiv(12,dpi,96),MulDiv(110+int(g_settings_row)*36,dpi,96)};
-        HBRUSH highlight=CreateSolidBrush(RGB(25,65,73));FillRect(dc,&selected,highlight);DeleteObject(highlight);
-        auto& state=nx::display::settings();wchar_t text[160];
-        line(82,state.fsr.load()?L"FSR 1: On (active only when upscaling)":L"FSR 1: Off");
-        std::swprintf(text,std::size(text),L"Sharpening: %.1f stops (0 strongest, 2 weakest)",double(state.sharpness.load())/100);line(118,text);
-        line(154,g_fps_enabled?L"FPS / RAM display: On":L"FPS / RAM display: Off");
-        line(190,g_fullscreen?L"Fullscreen: On":L"Fullscreen: Off");
-        line(238,L"Language, ultrawide and memory:");
-        line(264,L"change in RecompLauncher; restart required.");
-        line(302,L"Game is not paused. Ctrl+F3 closes this panel.");
-        SelectObject(dc,old);DeleteObject(font);EndPaint(h,&ps);return 0;
-    }
-    return DefWindowProcW(h,msg,w,l);
-}
-static void settings_panel_toggle(){
-    auto& state=nx::display::settings();
-    if(state.panel_open.load()){settings_panel_close();return;}
-    if(!g_settings_window){
-        WNDCLASSW wc{};wc.lpfnWndProc=settings_panel_proc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"Sp2DisplaySettings";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);RegisterClassW(&wc);
-        g_settings_window=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,wc.lpszClassName,L"Display settings",WS_POPUP|WS_BORDER,0,0,540,360,g_window,nullptr,wc.hInstance,nullptr);
-        if(!g_settings_window){log("display panel: window creation failed");return;}
-    }
-    state.panel_open.store(true);mouse_refresh_capture();settings_panel_position();
-}
+#include "pc_settings_panel.inl"
 
 bool headless() {  // NX_HEADLESS (platform.h)
     static const bool on = std::getenv("NX_HEADLESS") != nullptr;
     return on;
 }
 
-static bool key(int vk) { return g_window && GetForegroundWindow() == g_window && (GetAsyncKeyState(vk) & 0x8000); }
+static bool key(int vk) {
+    if (vk == VK_F1 || !g_window || GetForegroundWindow() != g_window) return false;
+    const bool pressed = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    if (vk == VK_LBUTTON && g_ignore_menu_click.load()) {
+        if (!pressed) g_ignore_menu_click.store(false);
+        return false;
+    }
+    return pressed;
+}
 
 void read_pad(PadState& p) {
     if(nx::display::settings().panel_open.load()){p={};return;}
@@ -628,10 +619,10 @@ void read_pad(PadState& p) {
         const int32_t dx = g_mouse_dx.exchange(0, std::memory_order_relaxed);
         const int32_t dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
         if (dx || dy) {
-            const double k = mouse_sens() * 128.0;  // 128 counts per mouse count at sensitivity 1
+            const double k = mouse_stick_sensitivity().load() * 128.0;
             auto cl = [](double v) { return int32_t(std::max(-double(kStickMax), std::min(double(kStickMax), v))); };
             p.rx = cl(dx * k);
-            p.ry = cl(-dy * k);  // screen down is stick down
+            p.ry = cl(-double(dy) * k);  // screen down is stick down
         }
     }
     input_script(p);  // NX_INPUT_SCRIPT (input_script.cpp): unattended runs
@@ -647,6 +638,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             ExitProcess(0);
         case WM_TIMER:
             if (w == kFpsTimer) {
+                if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) g_settings_click_blocked = false;
                 mouse_refresh_capture();
                 fps_overlay_tick();settings_panel_position(); return 0;
             }
@@ -657,6 +649,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 else mouse_recenter(h);
             }
             fps_overlay_position();
+            settings_panel_position();
             break;
         case WM_ENTERSIZEMOVE: case WM_ENTERMENULOOP:
             g_mouse_auto.suspend();mouse_refresh_capture();
@@ -668,15 +661,25 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             g_mouse_auto.closing=true;mouse_refresh_capture();
             break;
         case WM_KEYDOWN:
-            if(w==VK_F3&&(GetKeyState(VK_CONTROL)&0x8000)&&!(l&(LPARAM(1)<<30))){settings_panel_toggle();return 0;}
+            if (w == VK_F1 || (w == VK_F3 && (GetKeyState(VK_CONTROL) & 0x8000))) {
+                if (!(l & (LPARAM(1) << 30))) settings_panel_toggle();
+                return 0;
+            }
             if(nx::display::settings().panel_open.load()){
+                const int rows = kSettingsRows[g_settings_tab];
+                if (w == VK_LEFT || w == VK_RIGHT) {
+                    settings_panel_action(w == VK_LEFT ? -1 : 1);
+                    return 0;
+                }
                 if(!(l&(LPARAM(1)<<30))){
                     if(w==VK_ESCAPE)settings_panel_close();
-                    else if(w==VK_UP)g_settings_row=(g_settings_row+3)%4;
-                    else if(w==VK_DOWN)g_settings_row=(g_settings_row+1)%4;
-                    else if(w==VK_LEFT||w==VK_RIGHT||w==VK_RETURN||w==VK_SPACE)settings_panel_action(w==VK_LEFT?-1:1);
+                    else if(w==VK_UP)g_settings_row=(g_settings_row+rows-1)%rows;
+                    else if(w==VK_DOWN)g_settings_row=(g_settings_row+1)%rows;
+                    else if(w==VK_TAB){g_settings_tab=1-g_settings_tab;g_settings_row=0;}
+                    else if(w==VK_RETURN||w==VK_SPACE)settings_panel_action(1);
                     else if(w==VK_F11)toggle_fullscreen(h);
                     settings_panel_position();
+                    InvalidateRect(g_settings_window,nullptr,FALSE);
                 }
                 return 0;
             }
@@ -706,6 +709,21 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         case WM_RBUTTONDOWN: case WM_RBUTTONUP:
             if(nx::display::settings().panel_open.load())return 0;
             break;
+        case WM_LBUTTONUP:
+            g_settings_click_blocked = false;
+            g_ignore_menu_click.store(false);
+            break;
+        case WM_INPUT:
+            if (g_mouse_capture.load() && GetForegroundWindow() == h) {
+                RAWINPUT input{};
+                UINT size = sizeof(input);
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &input, &size,
+                                    sizeof(RAWINPUTHEADER)) == sizeof(input) &&
+                    input.header.dwType == RIM_TYPEMOUSE && !(input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+                    mouse_motion(input.data.mouse.lLastX, input.data.mouse.lLastY);
+                }
+            }
+            return DefWindowProcW(h, msg, w, l);
         case WM_MOUSEMOVE:
             if (g_mouse_capture.load() && GetForegroundWindow() != h)
                 mouse_refresh_capture();
@@ -713,9 +731,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 POINT c{};
                 GetCursorPos(&c);
                 if (g_mouse_have_last) {
-                    mouse_motion(c.x - g_mouse_last.x,c.y - g_mouse_last.y);
-                    g_mouse_dx.fetch_add(c.x - g_mouse_last.x, std::memory_order_relaxed);
-                    g_mouse_dy.fetch_add(c.y - g_mouse_last.y, std::memory_order_relaxed);
+                    if (!g_raw_mouse) mouse_motion(c.x - g_mouse_last.x, c.y - g_mouse_last.y);
                     g_mouse_last = c;
                     // Re-centre once the cursor drifts away from the middle, so it never pins against a screen edge.
                     RECT r{};
@@ -769,9 +785,17 @@ static void window_thread(std::atomic<bool>* ready) {
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y = (sh - h) / 2;
     // NX_HEADLESS: created hidden (the surface still needs a window), never brought to the front.
     const DWORD style = headless() ? (kWindowed & ~WS_VISIBLE) : kWindowed;
-    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F11: fullscreen").c_str(), style,
+    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F1: settings").c_str(), style,
                              std::max(0, x), std::max(0, y), w, h, nullptr, nullptr, wc.hInstance, nullptr);
-    if (const char* f = std::getenv("NX_FULLSCREEN"); f && *f == '1' && !headless()) toggle_fullscreen(g_window);
+    if (!headless()) {
+        const RAWINPUTDEVICE mouse{1, 2, 0, g_window};
+        g_raw_mouse = RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
+        if (!g_raw_mouse) log("mouse: raw input unavailable; using pointer movement");
+        const char* overlay = std::getenv("NX_FPS_OVERLAY");
+        g_fps_enabled = !(overlay && overlay[0] == '0');
+        const char* fullscreen = std::getenv("NX_FULLSCREEN");
+        if (settings_load(fullscreen && fullscreen[0] == '1')) toggle_fullscreen(g_window);
+    }
     if (!headless()) SetForegroundWindow(g_window);
     fps_overlay_create(g_window);
     start_switch_pro();

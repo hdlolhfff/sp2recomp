@@ -85,8 +85,9 @@ Open **Game Settings** in RecompLauncher and scroll to **Controls**. Press a key
 chip to rebind an action, use **+** to add another key, or clear a chip to remove
 it. Up to four keyboard keys or mouse buttons can be assigned to each action.
 Clearing every chip unbinds the action. **Reset to Default** restores the defaults.
-F3 and F11 remain reserved for overlay and fullscreen; F1 is available for game bindings. Mouse-wheel
-bindings are not supported by this runtime.
+F1 opens PC settings, F3 toggles the performance overlay, and F11 switches
+fullscreen. If an older binding uses F1, reassign that action in RecompLauncher.
+Mouse-wheel bindings are not supported by this runtime.
 
 Bindings are saved in `recompdata/controls.json` and loaded on every start; they
 are translated into the runtime's `NX_BIND_*` settings. The separate
@@ -125,9 +126,14 @@ commit or below 2 GiB free system RAM.
 Dynamic resolution and ultrawide start **off**. Change them in RecompLauncher's
 settings. Big Picture starts fullscreen unless Window mode overrides it.
 WASD moves, F confirms, Space jumps, Shift swims, and left mouse shoots.
-Mouse aim locks automatically while the game is focused. Alt-Tab releases it;
-returning to the game locks it again. Ctrl+F3 releases it for the settings panel
-and closing the panel restores it. F3 toggles the overlay; F11 toggles fullscreen.
+Mouse aim uses raw Windows mouse movement when available. The normal player
+camera accepts direct rotation; other camera paths use the original input mode.
+Press **F1** (or **Ctrl+F3**) for **Mouse** and **Display** settings. The panel
+releases the pointer and blocks game input. Click **Close** or press **F1** or
+**Esc** to return. Changes are saved in `recompdata/pc-settings.ini`.
+Supported button prompts in message text use your primary PC bindings. For
+example, firing shows **LMB** and swimming shows **Shift** on the default
+bindings. Set `NX_PC_PROMPTS=0` before launching to use controller prompts.
 Switch Pro buttons, sticks and gyro are available through SDL3.
 
 Everything made by this integration stays in `recompdata`: saves in `saves`,

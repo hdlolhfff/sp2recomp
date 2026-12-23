@@ -1,4 +1,5 @@
 #include <nx/yaz0_guard.h>
+#include <nx/pc_button_prompts.h>
 #include <nx/runtime.h>
 #include "platform.h"
 #include "slow_load_scope.h"
@@ -643,6 +644,7 @@ void yaz0_guarded_decode(CPU& c, const Yaz0CallContext& ctx, Fn decode_fn) {
         err.status = Yaz0Status::ConcurrentMutation;
         abort_with_diagnostic(ctx, err, has_fs ? &fs_rec : nullptr, ctx.staged.data(), ctx.staged.size(), ctx.sha256);
     }
+    apply_pc_button_prompts(ctx.dst, v.expected_size);
 }
 
 }  // namespace nx

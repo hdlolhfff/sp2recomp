@@ -1,9 +1,10 @@
 """Run actual capture/gyro entrypoints with OS fakes; never touch the desktop cursor."""
 from pathlib import Path
-import re,subprocess,tempfile
+import os,re,subprocess,tempfile
 root=Path(__file__).resolve().parents[3]
 source=(root/'runtime/src/platform_win.cpp').read_text()
-assert not re.search(r'\bVK_F1\b|g_mouse_lock',source)
+assert 'w == VK_F1' in source and 'vk == VK_F1' in source
+assert not re.search(r'\bg_mouse_lock\b',source)
 functions=[]
 for name in ['mouse_set_capture','mouse_refresh_capture','read_mouse_gyro','read_mouse_gyro_states']:
  match=re.search(r'(?:static )?(?:void|bool|unsigned) '+name+r'\(.*?\n\}',source,re.S)
@@ -24,6 +25,8 @@ bool iconic=false,enabled=true,gyro=false,native_motion=true,geometry=true,pro_f
 bool g_mouse_have_last=false;
 int cursor_balance=0,recenters=0;
 std::atomic<bool>g_mouse_capture{false};std::atomic<int32_t>g_mouse_dx{0},g_mouse_dy{0};
+uint64_t g_camera_update=0,g_camera_mouse_time=0;
+double g_camera_mouse_x=0,g_camera_mouse_y=0;
 MouseAutoCapture g_mouse_auto;
 struct Clip{bool owned=false;bool update(HWND w){owned=w&&w==foreground&&!iconic&&geometry;return owned;}void release(){owned=false;}}g_mouse_clip;
 namespace nx::display {struct State{std::atomic<bool>panel_open{false};};State& settings(){static State s;return s;}}
@@ -67,15 +70,19 @@ int main(){
  iconic=true;refresh();assert(!g_mouse_capture);iconic=false;refresh();assert(g_mouse_capture);
  geometry=false;refresh();assert(!g_mouse_capture);geometry=true;refresh();assert(g_mouse_capture);
  enabled=false;refresh();assert(!g_mouse_capture);enabled=true;refresh();assert(g_mouse_capture);
- g_mouse_dx=100;g_mouse_dy=-100;foreground=nullptr;refresh();assert(!g_mouse_capture&&g_mouse_dx==0&&g_mouse_dy==0);
+ g_mouse_dx=100;g_mouse_dy=-100;g_camera_mouse_x=40;g_camera_mouse_y=-80;
+ foreground=nullptr;refresh();assert(!g_mouse_capture&&g_mouse_dx==0&&g_mouse_dy==0);
+ assert(g_camera_mouse_x==0&&g_camera_mouse_y==0);
  foreground=g_window;refresh();assert(g_mouse_capture&&g_mouse_dx==0&&g_mouse_dy==0);
  g_mouse_auto.closing=true;refresh();assert(!g_mouse_capture&&cursor_balance==0);
  nx::plat::PcKeyBinding keys;assert(keys.parse("112")&&keys.pressed([](int key){return key==112;}));
  assert(!keys.parse("114")&&!keys.parse("122"));
- std::cout<<"PASS actual capture/gyro entrypoints: automatic focus, panel return, nested system loops, clipping failure, cursor balance, stale-delta reset, Pro gyro and bindable F1\n";
+ std::cout<<"PASS actual capture/gyro entrypoints: automatic focus, panel return, nested system loops, clipping failure, cursor balance, stale-delta reset, Pro gyro and F1 settings\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='sp2-auto-mouse-') as temporary:
  work=Path(temporary);(work/'test.cpp').write_text(code)
- subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined',str(work/'test.cpp'),'-o',str(work/'test')],check=True)
- subprocess.run([str(work/'test')],check=True)
+ executable=work/('test.exe' if os.name=='nt' else 'test')
+ link=['-static'] if os.name=='nt' else ['-fsanitize=address,undefined']
+ subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1',*link,str(work/'test.cpp'),'-o',str(executable)],check=True)
+ subprocess.run([str(executable)],check=True)
